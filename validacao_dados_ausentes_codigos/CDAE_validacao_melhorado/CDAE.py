@@ -24,6 +24,15 @@ PARENT_DIR = SCRIPT_DIR.parent
 if str(PARENT_DIR) not in sys.path:
     sys.path.insert(0, str(PARENT_DIR))
 
+from publication_provenance import (
+    environment_record,
+    partition_problems,
+    require_chronological_entrypoint,
+    sha256_file,
+    skip_record,
+    temporal_domain,
+)
+
 import numpy as np
 import pandas as pd
 import torch
@@ -482,6 +491,7 @@ def main(args):
     print(" COMPLETE PIPELINE: EDA + SELECTION + REGRESSOR")
     print("=" * 65)
 
+    require_chronological_entrypoint(bool(args.blocked_by_index), args.time_column)
     set_seed(args.seed)
 
     print(f" Loading data from: {args.data}")
@@ -503,6 +513,7 @@ def main(args):
     eda_info = perform_eda(df, args.target, args.output)
 
     # Pre-split indices to avoid leakage, reused across steps
+    skip_used = 0.0
     if args.time_column:
         print(f" Using temporal split by column: {args.time_column}")
         if (args.time_skip_head_frac > 0.0) or args.auto_skip_until_coverage:
@@ -562,19 +573,18 @@ def main(args):
         },
         'split_mode': 'time_column' if args.time_column else ('blocked_by_index' if args.blocked_by_index else 'random')
     }
-    # Report skip metadata if used
-    if args.time_column and ((args.time_skip_head_frac > 0.0) or args.auto_skip_until_coverage):
-        coverage_report['skip'] = {
-            'requested_skip_head_frac': float(args.time_skip_head_frac),
-            'auto_skip_until_coverage': bool(args.auto_skip_until_coverage),
-            'max_skip_head_frac': float(args.max_skip_head_frac),
-        }
-    if args.blocked_by_index and ((args.time_skip_head_frac > 0.0) or args.auto_skip_until_coverage):
-        coverage_report['skip'] = {
-            'requested_skip_head_frac': float(args.time_skip_head_frac),
-            'auto_skip_until_coverage': bool(args.auto_skip_until_coverage),
-            'max_skip_head_frac': float(args.max_skip_head_frac),
-        }
+    coverage_report['skip'] = skip_record(
+        args.time_skip_head_frac,
+        skip_used,
+        bool(args.auto_skip_until_coverage),
+        args.max_skip_head_frac,
+    )
+    domain = temporal_domain(df.index)
+    if domain is not None:
+        coverage_report['temporal_domain'] = domain
+    coverage_report['environment'] = environment_record()
+    if data_path.exists():
+        coverage_report['data_sha256'] = sha256_file(str(data_path))
 
     # Enforce thresholds if strict temporal or blocked mode requested
     if (args.time_column or args.blocked_by_index) and args.strict_temporal:
@@ -637,6 +647,24 @@ def main(args):
     train_idx_model = [i for i in train_idx if i in df_with_target.index]
     val_idx_model = [i for i in val_idx if i in df_with_target.index]
     test_idx_model = [i for i in test_idx if i in df_with_target.index]
+
+    coverage_report['observed_folds'] = {
+        'train': int(len(train_idx_model)),
+        'val': int(len(val_idx_model)),
+        'test': int(len(test_idx_model)),
+    }
+    coverage_report['partition_problems'] = partition_problems(
+        len(train_idx_model),
+        len(val_idx_model),
+        len(test_idx_model),
+        1,
+        1,
+        1,
+    )
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with (out_dir / 'coverage_report.json').open('w') as handle:
+        json.dump(coverage_report, handle, indent=2)
 
     if (len(train_idx_model) == 0) or (len(val_idx_model) == 0) or (len(test_idx_model) == 0):
         if (args.blocked_by_index or args.time_column) and args.strict_temporal:

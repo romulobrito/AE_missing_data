@@ -81,7 +81,9 @@ COMPLEMENTAR_BASE="resultados_complementares/${TARGET_SAFE}/run_${TIMESTAMP}"
 OUTPUT_CDAE="${COMPLEMENTAR_BASE}/cdae_${TIMESTAMP}"
 TESTES_BASE="${COMPLEMENTAR_BASE}/validacao_metodologica"
 
+export PUBLICATION_STRICT=1
 mkdir -p "$TESTES_BASE"
+python3 -c 'import json, publication_provenance as provenance; json.dump(provenance.environment_record(), open("'"$COMPLEMENTAR_BASE"'/environment.json", "w"), indent=2)'
 echo "Execucao isolada e nao destrutiva: $COMPLEMENTAR_BASE"
 mkdir -p "$OUTPUT_CDAE"
 

@@ -27,7 +27,9 @@ echo "  PASSO 1/4: Limpando pasta testes"
 echo "=============================================="
 TESTES_BASE="testes/publication_protocol_${TIMESTAMP}"
 export TESTES_BASE
+export PUBLICATION_STRICT=1
 mkdir -p "$TESTES_BASE"
+python3 -c 'import json, publication_provenance as provenance; json.dump(provenance.environment_record(), open("'"$TESTES_BASE"'/environment.json", "w"), indent=2)'
 echo "Resultados desta execucao: $TESTES_BASE (historicos preservados)"
 echo ""
 
