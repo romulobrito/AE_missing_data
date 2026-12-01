@@ -61,12 +61,15 @@ def fit_hgb(
     model.fit(x_train, y_train)
     val_pred = model.predict(x_val)
     val_mae = float(mean_absolute_error(y_val, val_pred))
+    from publication_provenance import hgb_resolved
+
     config = {
         "model_type": "hgb",
         "hyperparameters": dict(HGB_PARAMS),
         "early_stopping": False,
         "val_mae_audit": val_mae,
         "n_iter": int(getattr(model, "n_iter_", HGB_PARAMS["max_iter"])),
+        "resolved": hgb_resolved(model, HGB_PARAMS),
     }
     return model, config
 

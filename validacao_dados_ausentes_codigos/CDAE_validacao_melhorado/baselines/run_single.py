@@ -20,6 +20,7 @@ if str(PARENT_DIR) not in sys.path:
     sys.path.insert(0, str(PARENT_DIR))
 
 from teste_controlado_cdae_v2 import bootstrap_regression_metrics
+from publication_provenance import environment_record
 from teste_controlado_dados_faltantes_improved import inject_missing_data, set_seed
 
 from baselines.config import BaselineProtocolConfig, SUPPORTED_MECHANISMS, SUPPORTED_MODELS
@@ -142,6 +143,7 @@ def run_single_baseline(
     np.save(run_dir / "y_true_missing.npy", y_true_missing)
     np.save(run_dir / "y_pred_missing.npy", y_pred_missing)
     np.save(run_dir / "miss_mask.npy", miss_mask)
+    np.save(run_dir / "masked_positions.npy", np.flatnonzero(miss_mask))
     joblib.dump(model, run_dir / "model.joblib")
 
     with open(run_dir / "model_config.json", "w", encoding="utf-8") as fh:
@@ -151,6 +153,9 @@ def run_single_baseline(
         "metrics": metrics,
         "protocol": cfg.to_dict(),
         "model_config": model_config,
+        "mar_driver": aux_col if cfg.mechanism == "MAR" else None,
+        "missing_seed": int(cfg.seed),
+        "environment": environment_record(),
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
     }
     with open(run_dir / "baseline_results.json", "w", encoding="utf-8") as fh:

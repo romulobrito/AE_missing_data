@@ -26,6 +26,12 @@ from teste_controlado_cdae_v2 import (
     temporal_split_indices,
     temporal_split_indices_with_skip,
 )
+from publication_provenance import (
+    environment_record,
+    require_chronological_entrypoint,
+    sha256_file,
+    temporal_domain,
+)
 from teste_controlado_dados_faltantes_improved import load_feature_config, set_seed
 
 from baselines.config import BaselineProtocolConfig
@@ -129,6 +135,7 @@ def prepare_protocol_artifacts(cfg: BaselineProtocolConfig) -> Dict[str, object]
     Build shared leakage-safe artifacts once:
     splits, train-only imputation means, scalers, and feature metadata.
     """
+    require_chronological_entrypoint(bool(cfg.blocked_by_index), None)
     set_seed(cfg.seed)
     cfg.output_root.mkdir(parents=True, exist_ok=True)
     shared_dir = cfg.shared_dir()
@@ -156,6 +163,8 @@ def prepare_protocol_artifacts(cfg: BaselineProtocolConfig) -> Dict[str, object]
         or len(val_idx_model) == 0
         or len(test_idx_model) == 0
     ):
+        if cfg.strict_validation:
+            raise ValueError("Empty target-observed fold in the chronological split; random resplitting is prohibited in strict validation.")
         from sklearn.model_selection import train_test_split
 
         available_idx = list(df_with_target.index)
@@ -208,6 +217,18 @@ def prepare_protocol_artifacts(cfg: BaselineProtocolConfig) -> Dict[str, object]
         val_idx=np.array(val_idx_model),
         test_idx=np.array(test_idx_model),
     )
+    coverage_report["observed_folds"] = {
+        "train": int(len(train_idx_model)),
+        "val": int(len(val_idx_model)),
+        "test": int(len(test_idx_model)),
+    }
+    coverage_report["environment"] = environment_record()
+    domain = temporal_domain(df.index)
+    if domain is not None:
+        coverage_report["temporal_domain"] = domain
+    data_path = Path(cfg.data_path)
+    if data_path.is_file():
+        coverage_report["data_sha256"] = sha256_file(str(data_path))
     with open(shared_dir / "coverage_report.json", "w", encoding="utf-8") as fh:
         json.dump(coverage_report, fh, indent=2, ensure_ascii=True)
     train_feature_means.to_json(shared_dir / "train_feature_means.json")

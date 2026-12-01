@@ -48,6 +48,15 @@ PARENT_DIR = SCRIPT_DIR.parent
 if str(PARENT_DIR) not in sys.path:
     sys.path.insert(0, str(PARENT_DIR))
 
+from publication_provenance import (
+    environment_record,
+    partition_problems,
+    require_chronological_entrypoint,
+    sha256_file,
+    skip_record,
+    temporal_domain,
+)
+
 # Reuse utilities from base script
 from teste_controlado_dados_faltantes_improved import (
     load_feature_config,
@@ -667,6 +676,7 @@ def main(args):
     print(" CONTROLLED MISSING DATA EXPERIMENT (CDAE V2 - MELHORADO)")
     print("=" * 70)
 
+    require_chronological_entrypoint(bool(args.blocked_by_index), args.time_column)
     set_seed(args.seed)
 
     print(f" Loading data from: {args.data}")
@@ -701,6 +711,7 @@ def main(args):
     }
 
     # Pre-split indices (leakage-safe)
+    skip_used = 0.0
     if args.time_column:
         print(f" Using temporal split by column: {args.time_column}")
         if (args.time_skip_head_frac > 0.0) or args.auto_skip_until_coverage:
@@ -760,6 +771,23 @@ def main(args):
         },
         'split_mode': 'time_column' if args.time_column else ('blocked_by_index' if args.blocked_by_index else 'random')
     }
+    coverage_report['skip'] = skip_record(
+        args.time_skip_head_frac,
+        skip_used,
+        bool(args.auto_skip_until_coverage),
+        args.max_skip_head_frac,
+    )
+    domain = temporal_domain(df.index)
+    if domain is not None:
+        coverage_report['temporal_domain'] = domain
+    coverage_report['environment'] = environment_record()
+    coverage_report['missingness'] = {
+        'mechanism': args.mechanism,
+        'seed': int(args.seed),
+        'aux_col_requested': args.aux_col,
+    }
+    if data_path.exists():
+        coverage_report['data_sha256'] = sha256_file(str(data_path))
 
     # Enforce thresholds if strict
     if (args.time_column or args.blocked_by_index) and args.strict_temporal:
@@ -789,7 +817,25 @@ def main(args):
     val_idx_model = [i for i in val_idx if i in df_with_target.index]
     test_idx_model = [i for i in test_idx if i in df_with_target.index]
 
+    coverage_report['observed_folds'] = {
+        'train': int(len(train_idx_model)),
+        'val': int(len(val_idx_model)),
+        'test': int(len(test_idx_model)),
+    }
+    coverage_report['partition_problems'] = partition_problems(
+        len(train_idx_model),
+        len(val_idx_model),
+        len(test_idx_model),
+        1,
+        1,
+        1,
+    )
+    with (out_dir / 'coverage_report.json').open('w') as handle:
+        json.dump(coverage_report, handle, indent=2)
+
     if (len(train_idx_model) == 0) or (len(val_idx_model) == 0) or (len(test_idx_model) == 0):
+        if (args.blocked_by_index or args.time_column) and args.strict_temporal:
+            raise ValueError("Chronological split contains an empty target-observed fold; refusing random resplit under strict_temporal.")
         print(" WARNING: Empty split after filtering by target. Resplitting within available rows.")
         available_idx = list(df_with_target.index)
         train_idx_model, temp_idx_model = train_test_split(available_idx, test_size=0.3, random_state=args.seed)
@@ -990,6 +1036,8 @@ def main(args):
         joblib.dump(scaler_y, f"{sub_output}/scaler_y.joblib")
 
         # Save raw predictions for post-hoc band-restricted analysis
+        np.save(f"{sub_output}/miss_mask.npy", miss_mask)
+        np.save(f"{sub_output}/masked_positions.npy", np.flatnonzero(miss_mask))
         np.save(f"{sub_output}/y_true_missing.npy", y_true_missing)
         np.save(f"{sub_output}/y_pred_missing.npy", y_pred_missing)
         np.save(f"{sub_output}/y_train_raw.npy", y_train_raw.flatten())
@@ -1011,6 +1059,14 @@ def main(args):
             'seed': args.seed,
             'device': device,
             'split_mode': coverage_report['split_mode'],
+            'mar_driver': aux_col if args.mechanism == 'MAR' else None,
+            'mar_driver_feature_index': (
+                int(features.index(aux_col))
+                if args.mechanism == 'MAR' and aux_col in features
+                else None
+            ),
+            'environment': environment_record(),
+            'skip_head_frac_used': float(skip_used),
         }
         save_results(metrics, config, eda_info, sub_output)
 
