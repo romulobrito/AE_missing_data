@@ -136,6 +136,28 @@ class PublicationProtocolTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 validate_splits_against_reference([1, 2], [3], [4], path.with_name("missing.npz"), True)
 
+    def test_neural_entrypoints_refuse_existing_output_before_seed(self) -> None:
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import CDAE
+        import teste_controlado_cdae_v2 as controlled
+
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "existing"
+            output.mkdir()
+            sentinel = output / "best_model.pth"
+            sentinel.write_bytes(b"historical")
+            args = SimpleNamespace(strict_temporal=True, blocked_by_index=True,
+                                   time_column="", output=str(output), seed=42)
+            for module in (CDAE, controlled):
+                with self.subTest(module=module.__name__):
+                    with patch.object(module, "set_seed") as seed:
+                        with self.assertRaises(FileExistsError):
+                            module.main(args)
+                        seed.assert_not_called()
+                    self.assertEqual(sentinel.read_bytes(), b"historical")
+
     def test_hgb_trace_keeps_constructor_apart_from_template(self) -> None:
         rng = np.random.default_rng(42)
         features = rng.normal(size=(40, 3))

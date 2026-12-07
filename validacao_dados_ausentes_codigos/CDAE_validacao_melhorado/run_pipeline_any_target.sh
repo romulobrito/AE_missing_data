@@ -87,7 +87,6 @@ mkdir "$COMPLEMENTAR_BASE"
 mkdir "$TESTES_BASE"
 python -c 'import json, publication_provenance as provenance; json.dump(provenance.environment_record(), open("'"$COMPLEMENTAR_BASE"'/environment.json", "w"), indent=2)'
 echo "Execucao isolada e nao destrutiva: $COMPLEMENTAR_BASE"
-mkdir -p "$OUTPUT_CDAE"
 
 echo "OK: Ambiente preparado"
 echo "    Pasta principal: $COMPLEMENTAR_BASE"

@@ -13,7 +13,7 @@ Use the implementation under `validacao_dados_ausentes_codigos/CDAE_validacao_me
 
 ## Running new experiments
 
-Use authorized data and unique output paths. These examples are new executions, not a promise of exact historical reproduction.
+Use authorized data and unique output paths. Neural entrypoints require an explicit nonexistent output directory and refuse reuse. The old `run_all_tests.sh` is an exploratory runner, disabled unless `ALLOW_LEGACY_EXPLORATORY=1`; it refuses publication-strict mode and isolates its outputs. These examples are new executions, not a promise of exact historical reproduction.
 
 ```bash
 cd validacao_dados_ausentes_codigos/CDAE_validacao_melhorado/
@@ -36,7 +36,7 @@ See [original protocol audit](validacao_dados_ausentes_codigos/CDAE_validacao_me
 From the publication implementation directory, with dependencies available:
 
 ```bash
-python -m unittest discover -s tests -p 'test_publication_provenance.py'
+python -m unittest discover -s tests -p 'test_publication*.py'
 ```
 
 No industrial data or neural training is required for these checks. The final review must verify execution before merge.

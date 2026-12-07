@@ -48,6 +48,7 @@ PARENT_DIR = SCRIPT_DIR.parent
 if str(PARENT_DIR) not in sys.path:
     sys.path.insert(0, str(PARENT_DIR))
 
+from publication_output import reserve_output_directory
 from publication_provenance import (
     environment_record,
     partition_problems,
@@ -682,6 +683,7 @@ def main(args):
     strict = publication_strict(args.strict_temporal)
     chronological = bool(args.blocked_by_index or args.time_column)
     require_chronological_entrypoint(bool(args.blocked_by_index), args.time_column, strict)
+    reserve_output_directory(args.output)
     set_seed(args.seed)
 
     print(f" Loading data from: {args.data}")
@@ -815,8 +817,7 @@ def main(args):
             )
 
     # Save coverage report
-    out_dir = Path(args.output) / f"controlled_cdae_v2_{timestamp()}"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = reserve_output_directory(Path(args.output) / f"controlled_cdae_v2_{timestamp()}")
     with (out_dir / 'coverage_report.json').open('w') as f:
         json.dump(coverage_report, f, indent=2)
 
@@ -921,7 +922,7 @@ def main(args):
         sub_output = str(out_dir)
         if len(p_masks) > 1:
             sub_output = str(out_dir / f"p_mask_{p_mask_value:.2f}")
-        Path(sub_output).mkdir(parents=True, exist_ok=True)
+            reserve_output_directory(sub_output)
 
         model = ConditionalDenoisingAE(in_x=len(features), latent=args.latent, dropout=args.dropout).to(device)
 
@@ -1160,7 +1161,7 @@ if __name__ == "__main__":
 
     parser.add_argument("--seed", type=int, default=42, help="Seed for reproducibility")
     parser.add_argument("--cpu", action="store_true", help="Force use of CPU")
-    parser.add_argument("--output", default="outputs", help="Directory to save results")
+    parser.add_argument("--output", required=True, help="New, nonexistent directory to save results")
 
     args = parser.parse_args()
     main(args)
