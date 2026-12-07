@@ -26,6 +26,15 @@ from teste_controlado_cdae_v2 import (
     temporal_split_indices,
     temporal_split_indices_with_skip,
 )
+from publication_provenance import (
+    environment_record,
+    publication_strict,
+    validate_chronological_frame,
+    validate_chronological_folds,
+    require_chronological_entrypoint,
+    sha256_file,
+    temporal_domain,
+)
 from teste_controlado_dados_faltantes_improved import load_feature_config, set_seed
 
 from baselines.config import BaselineProtocolConfig
@@ -99,72 +108,98 @@ def create_splits(
     return train_idx, val_idx, test_idx, coverage_report
 
 
-def validate_splits_against_reference(
-    train_idx: List,
-    val_idx: List,
-    test_idx: List,
-    splits_file: Path,
-    strict: bool,
-) -> bool:
-    """Optional check against persisted CDAE split indices."""
-    splits_text = str(splits_file).strip()
-    if not splits_text:
-        return True
-    splits_path = Path(splits_text)
-    if not splits_path.is_file():
-        return True
-    ref = np.load(str(splits_path), allow_pickle=True)
-    ok = (
-        np.array_equal(np.sort(train_idx), np.sort(ref["train_idx"]))
-        and np.array_equal(np.sort(val_idx), np.sort(ref["val_idx"]))
-        and np.array_equal(np.sort(test_idx), np.sort(ref["test_idx"]))
+def _reference_path(cfg):
+    # Path("") is represented as "." by pathlib.
+    value = str(cfg.cdae_splits_file).strip()
+    return None if value in ("", ".") else Path(value)
+
+
+def _protocol_identity(cfg):
+    reference = _reference_path(cfg)
+    if reference is not None and not reference.is_file():
+        raise FileNotFoundError(f"Requested reference split is missing: {reference}")
+    keys = (
+        "seed", "robust_target", "blocked_by_index", "time_test_size",
+        "time_val_size", "min_target_coverage", "min_target_count",
+        "auto_skip_until_coverage", "max_skip_head_frac", "time_skip_head_frac",
     )
-    if not ok and strict:
-        raise ValueError("Split indices do not match CDAE reference file.")
-    return ok
+    return {
+        "data_sha256": sha256_file(str(cfg.data_path)),
+        "feature_config_sha256": sha256_file(str(cfg.feature_config_path)),
+        "reference_sha256": None if reference is None else sha256_file(str(reference)),
+        "settings": {key: getattr(cfg, key) for key in keys},
+    }
+
+
+def validate_splits_against_reference(train_idx, val_idx, test_idx, splits_file, strict):
+    if splits_file is None or str(splits_file).strip() in ("", "."):
+        return True
+    path = Path(splits_file)
+    if not path.is_file():
+        raise FileNotFoundError(f"Requested reference split is missing: {path}")
+    with np.load(str(path), allow_pickle=True) as ref:
+        ok = all(
+            pd.Index(indices).equals(pd.Index(ref[key]))
+            for key, indices in zip(("train_idx", "val_idx", "test_idx"),
+                                    (train_idx, val_idx, test_idx))
+        )
+    if not ok:
+        raise ValueError("Observed split indices do not match the requested CDAE reference file in order.")
+    return True
+
+
+def _observed_splits(df, target_var, cfg):
+    strict = publication_strict(cfg.strict_validation)
+    require_chronological_entrypoint(bool(cfg.blocked_by_index), None, strict)
+    if cfg.blocked_by_index:
+        validate_chronological_frame(df)
+    train, val, test, report = create_splits(df, target_var, cfg)
+    if cfg.blocked_by_index and strict:
+        if (report["train"]["coverage"] < cfg.min_target_coverage
+                or report["train"]["present"] < cfg.min_target_count):
+            raise ValueError("Training coverage/count below the strict chronological threshold.")
+    observed = df[df[target_var].notna()]
+    folds = [[i for i in part if i in observed.index] for part in (train, val, test)]
+    if any(not part for part in folds):
+        raise ValueError("Empty observed-target fold; no implicit random fallback.")
+    if cfg.blocked_by_index:
+        validate_chronological_folds(df, folds)
+    validate_splits_against_reference(*folds, _reference_path(cfg), strict)
+    return observed, folds, report
+
+
+def _validate_features(df, target, features):
+    if target in features or not features or len(set(features)) != len(features):
+        raise ValueError("Auxiliary list must be nonempty, unique and exclude the target.")
+    if any(col not in df.columns for col in [target, *features]):
+        raise ValueError("Target or auxiliary missing from dataset.")
+
+
+def _shared_files(shared_dir):
+    return [shared_dir / name for name in (
+        "splits_indices.npz", "train_feature_means.json", "scaler_X.joblib",
+        "scaler_y.joblib", "dataset_metadata.json", "coverage_report.json",
+        "feature_selection_config.json",
+    )]
 
 
 def prepare_protocol_artifacts(cfg: BaselineProtocolConfig) -> Dict[str, object]:
-    """
-    Build shared leakage-safe artifacts once:
-    splits, train-only imputation means, scalers, and feature metadata.
-    """
+    """Build a new shared protocol, refusing to overwrite an existing directory."""
+    strict = publication_strict(cfg.strict_validation)
+    require_chronological_entrypoint(bool(cfg.blocked_by_index), None, strict)
     set_seed(cfg.seed)
-    cfg.output_root.mkdir(parents=True, exist_ok=True)
     shared_dir = cfg.shared_dir()
-    shared_dir.mkdir(parents=True, exist_ok=True)
-
+    if cfg.output_root.exists() and any(cfg.output_root.iterdir()):
+        raise FileExistsError("Output root is not empty; use a new directory or load validated shared artifacts.")
+    df = load_dataset(cfg.data_path)
+    identity = _protocol_identity(cfg)
+    target_var, features = load_feature_config(str(cfg.feature_config_path))
+    _validate_features(df, target_var, features)
+    df_with_target, folds, coverage_report = _observed_splits(df, target_var, cfg)
+    train_idx_model, val_idx_model, test_idx_model = folds
+    shared_dir.mkdir(parents=True, exist_ok=False)
     with open(cfg.output_root / "protocol_config.json", "w", encoding="utf-8") as fh:
         json.dump(cfg.to_dict(), fh, indent=2, ensure_ascii=True)
-
-    df = load_dataset(cfg.data_path)
-    target_var, features = load_feature_config(str(cfg.feature_config_path))
-    train_idx, val_idx, test_idx, coverage_report = create_splits(df, target_var, cfg)
-
-    if str(cfg.cdae_splits_file).strip():
-        validate_splits_against_reference(
-            train_idx, val_idx, test_idx, cfg.cdae_splits_file, cfg.strict_validation
-        )
-
-    df_with_target = df[df[target_var].notna()].copy()
-    train_idx_model = [i for i in train_idx if i in df_with_target.index]
-    val_idx_model = [i for i in val_idx if i in df_with_target.index]
-    test_idx_model = [i for i in test_idx if i in df_with_target.index]
-
-    if (
-        len(train_idx_model) == 0
-        or len(val_idx_model) == 0
-        or len(test_idx_model) == 0
-    ):
-        from sklearn.model_selection import train_test_split
-
-        available_idx = list(df_with_target.index)
-        train_idx_model, temp_idx_model = train_test_split(
-            available_idx, test_size=0.3, random_state=cfg.seed
-        )
-        val_idx_model, test_idx_model = train_test_split(
-            temp_idx_model, test_size=0.5, random_state=cfg.seed
-        )
 
     x_all = df_with_target[features].apply(pd.to_numeric, errors="coerce")
     y_all = df_with_target[[target_var]]
@@ -208,6 +243,18 @@ def prepare_protocol_artifacts(cfg: BaselineProtocolConfig) -> Dict[str, object]
         val_idx=np.array(val_idx_model),
         test_idx=np.array(test_idx_model),
     )
+    coverage_report["observed_folds"] = {
+        "train": int(len(train_idx_model)),
+        "val": int(len(val_idx_model)),
+        "test": int(len(test_idx_model)),
+    }
+    coverage_report["environment"] = environment_record()
+    domain = temporal_domain(df.index)
+    if domain is not None:
+        coverage_report["temporal_domain"] = domain
+    data_path = Path(cfg.data_path)
+    if data_path.is_file():
+        coverage_report["data_sha256"] = sha256_file(str(data_path))
     with open(shared_dir / "coverage_report.json", "w", encoding="utf-8") as fh:
         json.dump(coverage_report, fh, indent=2, ensure_ascii=True)
     train_feature_means.to_json(shared_dir / "train_feature_means.json")
@@ -225,6 +272,12 @@ def prepare_protocol_artifacts(cfg: BaselineProtocolConfig) -> Dict[str, object]
     }
     with open(shared_dir / "dataset_metadata.json", "w", encoding="utf-8") as fh:
         json.dump(metadata, fh, indent=2, ensure_ascii=True)
+
+    manifest = {"identity": identity, "artifacts": {
+        file.name: sha256_file(str(file)) for file in _shared_files(shared_dir)
+    }}
+    with open(shared_dir / "publication_manifest.json", "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh, indent=2, ensure_ascii=True)
 
     return {
         "df_with_target": df_with_target,
@@ -255,33 +308,37 @@ def prepare_protocol_artifacts(cfg: BaselineProtocolConfig) -> Dict[str, object]
 
 def load_protocol_artifacts(cfg: BaselineProtocolConfig) -> Dict[str, object]:
     """Reload shared artifacts if they already exist."""
+    strict = publication_strict(cfg.strict_validation)
+    require_chronological_entrypoint(bool(cfg.blocked_by_index), None, strict)
     shared_dir = cfg.shared_dir()
-    required = [
-        shared_dir / "splits_indices.npz",
-        shared_dir / "train_feature_means.json",
-        shared_dir / "scaler_X.joblib",
-        shared_dir / "scaler_y.joblib",
-        shared_dir / "dataset_metadata.json",
-    ]
-    if not all(path.exists() for path in required):
+    manifest_path = shared_dir / "publication_manifest.json"
+    if not shared_dir.exists():
         return prepare_protocol_artifacts(cfg)
+    if not manifest_path.is_file():
+        raise ValueError("Shared artifacts lack a publication manifest; use a new output root.")
+    with manifest_path.open(encoding="utf-8") as fh:
+        manifest = json.load(fh)
+    if manifest["identity"] != _protocol_identity(cfg):
+        raise ValueError("Cached protocol does not match dataset, feature configuration or split settings.")
+    for file in _shared_files(shared_dir):
+        if not file.is_file() or manifest["artifacts"].get(file.name) != sha256_file(str(file)):
+            raise ValueError(f"Shared artifact missing or changed: {file.name}")
 
     df = load_dataset(cfg.data_path)
-    with open(shared_dir / "dataset_metadata.json", "r", encoding="utf-8") as fh:
+    target_var, features = load_feature_config(str(cfg.feature_config_path))
+    _validate_features(df, target_var, features)
+    df_with_target, expected, _ = _observed_splits(df, target_var, cfg)
+    with (shared_dir / "dataset_metadata.json").open(encoding="utf-8") as fh:
         metadata = json.load(fh)
-    target_var = str(metadata["target_variable"])
-    features = [str(item) for item in metadata["features"]]
-    df_with_target = df[df[target_var].notna()].copy()
-
-    splits = np.load(shared_dir / "splits_indices.npz", allow_pickle=True)
-    if "train_pos" in splits.files:
-        train_idx_model = df_with_target.index[splits["train_pos"]].tolist()
-        val_idx_model = df_with_target.index[splits["val_pos"]].tolist()
-        test_idx_model = df_with_target.index[splits["test_pos"]].tolist()
-    else:
-        train_idx_model = splits["train_idx"].tolist()
-        val_idx_model = splits["val_idx"].tolist()
-        test_idx_model = splits["test_idx"].tolist()
+    if target_var != metadata["target_variable"] or list(features) != metadata["features"]:
+        raise ValueError("Cached target or ordered auxiliary list differs.")
+    with np.load(shared_dir / "splits_indices.npz", allow_pickle=True) as splits:
+        folds = [df_with_target.index[splits[key]].tolist()
+                 for key in ("train_pos", "val_pos", "test_pos")]
+        for key, fold, wanted in zip(("train_idx", "val_idx", "test_idx"), folds, expected):
+            if not pd.Index(fold).equals(pd.Index(wanted)) or not pd.Index(fold).equals(pd.Index(splits[key])):
+                raise ValueError("Cached split identities/order do not match the requested protocol.")
+    train_idx_model, val_idx_model, test_idx_model = folds
 
     train_feature_means = pd.read_json(shared_dir / "train_feature_means.json", typ="series")
     scaler_x = joblib.load(shared_dir / "scaler_X.joblib")

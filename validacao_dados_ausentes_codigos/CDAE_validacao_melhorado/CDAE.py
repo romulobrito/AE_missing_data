@@ -24,6 +24,19 @@ PARENT_DIR = SCRIPT_DIR.parent
 if str(PARENT_DIR) not in sys.path:
     sys.path.insert(0, str(PARENT_DIR))
 
+from publication_output import reserve_output_directory
+from publication_provenance import (
+    environment_record,
+    partition_problems,
+    publication_strict,
+    validate_chronological_frame,
+    validate_chronological_folds,
+    require_chronological_entrypoint,
+    sha256_file,
+    skip_record,
+    temporal_domain,
+)
+
 import numpy as np
 import pandas as pd
 import torch
@@ -482,6 +495,10 @@ def main(args):
     print(" COMPLETE PIPELINE: EDA + SELECTION + REGRESSOR")
     print("=" * 65)
 
+    strict = publication_strict(args.strict_temporal)
+    chronological = bool(args.blocked_by_index or args.time_column)
+    require_chronological_entrypoint(bool(args.blocked_by_index), args.time_column, strict)
+    reserve_output_directory(args.output)
     set_seed(args.seed)
 
     print(f" Loading data from: {args.data}")
@@ -494,6 +511,11 @@ def main(args):
     else:
         df = pd.read_csv(data_path)
 
+    if chronological:
+        validate_chronological_frame(df, args.time_column)
+        if args.time_column:
+            # Use parsed timestamps rather than lexicographic ordering of strings.
+            df[args.time_column] = pd.to_datetime(df[args.time_column], errors="raise", utc=True)
     print(f" Dataset loaded: {df.shape[0]} samples, {df.shape[1]} variables")
 
     if args.target not in df.columns:
@@ -503,6 +525,7 @@ def main(args):
     eda_info = perform_eda(df, args.target, args.output)
 
     # Pre-split indices to avoid leakage, reused across steps
+    skip_used = 0.0
     if args.time_column:
         print(f" Using temporal split by column: {args.time_column}")
         if (args.time_skip_head_frac > 0.0) or args.auto_skip_until_coverage:
@@ -562,22 +585,21 @@ def main(args):
         },
         'split_mode': 'time_column' if args.time_column else ('blocked_by_index' if args.blocked_by_index else 'random')
     }
-    # Report skip metadata if used
-    if args.time_column and ((args.time_skip_head_frac > 0.0) or args.auto_skip_until_coverage):
-        coverage_report['skip'] = {
-            'requested_skip_head_frac': float(args.time_skip_head_frac),
-            'auto_skip_until_coverage': bool(args.auto_skip_until_coverage),
-            'max_skip_head_frac': float(args.max_skip_head_frac),
-        }
-    if args.blocked_by_index and ((args.time_skip_head_frac > 0.0) or args.auto_skip_until_coverage):
-        coverage_report['skip'] = {
-            'requested_skip_head_frac': float(args.time_skip_head_frac),
-            'auto_skip_until_coverage': bool(args.auto_skip_until_coverage),
-            'max_skip_head_frac': float(args.max_skip_head_frac),
-        }
+    coverage_report['skip'] = skip_record(
+        args.time_skip_head_frac,
+        skip_used,
+        bool(args.auto_skip_until_coverage),
+        args.max_skip_head_frac,
+    )
+    domain = temporal_domain(df.index)
+    if domain is not None:
+        coverage_report['temporal_domain'] = domain
+    coverage_report['environment'] = environment_record()
+    if data_path.exists():
+        coverage_report['data_sha256'] = sha256_file(str(data_path))
 
     # Enforce thresholds if strict temporal or blocked mode requested
-    if (args.time_column or args.blocked_by_index) and args.strict_temporal:
+    if chronological and strict:
         if (cov_train < float(args.min_target_coverage)) or (cnt_train < int(args.min_target_count)):
             out_dir = Path(args.output)
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -638,11 +660,40 @@ def main(args):
     val_idx_model = [i for i in val_idx if i in df_with_target.index]
     test_idx_model = [i for i in test_idx if i in df_with_target.index]
 
+    coverage_report['observed_folds'] = {
+        'train': int(len(train_idx_model)),
+        'val': int(len(val_idx_model)),
+        'test': int(len(test_idx_model)),
+    }
+    coverage_report['partition_problems'] = partition_problems(
+        len(train_idx_model),
+        len(val_idx_model),
+        len(test_idx_model),
+        1,
+        1,
+        1,
+    )
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with (out_dir / 'coverage_report.json').open('w') as handle:
+        json.dump(coverage_report, handle, indent=2)
+
     if (len(train_idx_model) == 0) or (len(val_idx_model) == 0) or (len(test_idx_model) == 0):
+        if chronological:
+            raise ValueError("Chronological split contains an empty target-observed fold; no random fallback is permitted.")
         print(" WARNING: Empty split after filtering by target. Resplitting within available rows.")
         available_idx = list(df_with_target.index)
         train_idx_model, temp_idx_model = train_test_split(available_idx, test_size=0.3, random_state=args.seed)
         val_idx_model, test_idx_model = train_test_split(temp_idx_model, test_size=0.5, random_state=args.seed)
+
+    if chronological:
+        validate_chronological_folds(df, (train_idx_model, val_idx_model, test_idx_model), args.time_column)
+    else:
+        coverage_report['split_mode'] = 'random'
+        coverage_report['observed_folds'] = dict(train=len(train_idx_model), val=len(val_idx_model), test=len(test_idx_model))
+        coverage_report['partition_problems'] = []
+        with (out_dir / 'coverage_report.json').open('w') as handle:
+            json.dump(coverage_report, handle, indent=2)
 
     # Build matrices without dropping feature NaNs yet
     X_all = df_with_target[selected_features].apply(pd.to_numeric, errors="coerce")
@@ -706,7 +757,7 @@ def main(args):
         sub_output = args.output
         if len(p_masks) > 1:
             sub_output = str(Path(args.output) / f"p_mask_{p_mask_value:.2f}")
-        Path(sub_output).mkdir(parents=True, exist_ok=True)
+            reserve_output_directory(sub_output)
 
         model = ConditionalDenoisingAE(in_x=len(selected_features), latent=args.latent, dropout=args.dropout).to(device)
 
@@ -839,7 +890,7 @@ if __name__ == "__main__":
 
     parser.add_argument("--seed", type=int, default=42, help="Seed for reproducibility")
     parser.add_argument("--cpu", action="store_true", help="Force use of CPU")
-    parser.add_argument("--output", default="outputs", help="Directory to save results")
+    parser.add_argument("--output", required=True, help="New, nonexistent directory to save results")
 
     args = parser.parse_args()
     main(args) 

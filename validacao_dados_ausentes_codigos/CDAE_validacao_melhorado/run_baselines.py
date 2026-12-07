@@ -119,7 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
     def add_common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--data", default=str(DEFAULT_DATA))
         p.add_argument("--feature_config", default=str(DEFAULT_FEATURE_CONFIG))
-        p.add_argument("--output", default=str(DEFAULT_OUTPUT_ROOT))
+        p.add_argument("--output", default=None, help="Explicit output directory (new for prepare/all; validated reuse for single).")
         p.add_argument("--cdae_splits_file", default="")
         p.add_argument("--missing_rate", type=float, default=0.8)
         p.add_argument("--k_neighbors", type=int, default=5)
@@ -189,12 +189,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+    if args.output is None:
+        if args.command != "consolidate":
+            parser.error("New runs require an explicit --output directory; historical outputs are protected.")
+        args.output = str(DEFAULT_OUTPUT_ROOT)
     cfg = build_config_from_args(args)
 
     if args.command == "prepare":
         cmd_prepare(cfg)
     elif args.command == "single":
-        prepare_protocol_artifacts(cfg)
         cmd_run_single(cfg)
     elif args.command == "all":
         cmd_run_all(cfg, list(args.models), list(args.mechanisms))

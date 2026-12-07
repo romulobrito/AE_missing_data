@@ -59,9 +59,9 @@ echo "==========================================================================
 echo ""
 
 # Configuracoes
-BASE_DIR="/home/romulo/Documentos/PEQ-POSDOC-UFRJ/abordagem-cs-dados-faltantes/validacao_dados_ausentes_codigos/CDAE_validacao_melhorado"
-DATA_FILE="/home/romulo/Documentos/PEQ-POSDOC-UFRJ/abordagem-cs-dados-faltantes/sulfatos_dados_concatenados_formatados_2021.h5"
-TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DATA_FILE="${DATA_FILE:?Set DATA_FILE to an authorized industrial dataset}"
+TIMESTAMP="$(date +%Y%m%d_%H%M%S)_$$"
 
 # Sanitizar nome do target para usar em pastas (substituir caracteres especiais)
 TARGET_SAFE=$(echo "$TARGET" | tr '/' '_' | tr ' ' '_')
@@ -77,16 +77,16 @@ echo "  PASSO 1/4: Preparando ambiente"
 echo "=============================================="
 
 # Pasta principal para resultados complementares
-COMPLEMENTAR_BASE="resultados_complementares/${TARGET_SAFE}"
+COMPLEMENTAR_BASE="resultados_complementares/${TARGET_SAFE}/run_${TIMESTAMP}"
 OUTPUT_CDAE="${COMPLEMENTAR_BASE}/cdae_${TIMESTAMP}"
 TESTES_BASE="${COMPLEMENTAR_BASE}/validacao_metodologica"
 
-if [ -d "$TESTES_BASE" ]; then
-    echo "Removendo testes anteriores para $TARGET..."
-    rm -rf "$TESTES_BASE"
-fi
-mkdir -p "$TESTES_BASE"
-mkdir -p "$OUTPUT_CDAE"
+export PUBLICATION_STRICT=1
+mkdir -p "$(dirname "$COMPLEMENTAR_BASE")"
+mkdir "$COMPLEMENTAR_BASE"
+mkdir "$TESTES_BASE"
+python -c 'import json, publication_provenance as provenance; json.dump(provenance.environment_record(), open("'"$COMPLEMENTAR_BASE"'/environment.json", "w"), indent=2)'
+echo "Execucao isolada e nao destrutiva: $COMPLEMENTAR_BASE"
 
 echo "OK: Ambiente preparado"
 echo "    Pasta principal: $COMPLEMENTAR_BASE"
@@ -114,6 +114,7 @@ python CDAE.py \
     --output "$OUTPUT_CDAE" \
     --blocked_by_index \
     --auto_skip_until_coverage \
+    --strict_temporal \
     --min_target_coverage 0.2 \
     --min_target_count 5000 \
     --max_skip_head_frac 0.95 \
@@ -177,6 +178,14 @@ echo "----------------------------------------------"
 echo "  Teste 1/3: MCAR (80% missing)"
 echo "----------------------------------------------"
 python teste_controlado_cdae_v2.py \
+    --blocked_by_index \
+    --auto_skip_until_coverage \
+    --min_target_coverage 0.2 \
+    --min_target_count 5000 \
+    --max_skip_head_frac 0.95 \
+    --time_test_size 0.05 \
+    --time_val_size 0.1 \
+    --strict_temporal \
     --data "$DATA_FILE" \
     --feature_config "$FEATURE_CONFIG" \
     --mechanism MCAR \
@@ -201,6 +210,14 @@ echo "----------------------------------------------"
 echo "  Teste 2/3: MAR (80% missing)"
 echo "----------------------------------------------"
 python teste_controlado_cdae_v2.py \
+    --blocked_by_index \
+    --auto_skip_until_coverage \
+    --min_target_coverage 0.2 \
+    --min_target_count 5000 \
+    --max_skip_head_frac 0.95 \
+    --time_test_size 0.05 \
+    --time_val_size 0.1 \
+    --strict_temporal \
     --data "$DATA_FILE" \
     --feature_config "$FEATURE_CONFIG" \
     --mechanism MAR \
@@ -225,6 +242,14 @@ echo "----------------------------------------------"
 echo "  Teste 3/3: MNAR (80% missing)"
 echo "----------------------------------------------"
 python teste_controlado_cdae_v2.py \
+    --blocked_by_index \
+    --auto_skip_until_coverage \
+    --min_target_coverage 0.2 \
+    --min_target_count 5000 \
+    --max_skip_head_frac 0.95 \
+    --time_test_size 0.05 \
+    --time_val_size 0.1 \
+    --strict_temporal \
     --data "$DATA_FILE" \
     --feature_config "$FEATURE_CONFIG" \
     --mechanism MNAR \
@@ -280,7 +305,7 @@ for mech_dir in mechanisms:
     
     # Ler resultados
     with open(result_file, 'r') as f:
-        data = json.load(f)
+        data = json.load(f)["metrics"]
     
     results.append({
         'Target': target,
