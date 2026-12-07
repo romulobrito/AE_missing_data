@@ -1,4 +1,6 @@
-# Publication protocol and provenance audit (2026-11-16)
+# Publication protocol and provenance audit (2026-11-16; historical implementation review)
+
+**Update (2026-12-07):** See [final review](PROTOCOL_FINAL_REVIEW_20261207.md) and the repository README for current safeguards and recovered historical evidence. The statements below about unresolved identity describe the original November audit, not the current evidence. Subsequent local audits established observed-fold identity, fixed TCDR checkpoint identity per loss weight and reconstructed scoring-index correspondence; the complete historical environment remains unavailable.
 
 ## Scope and conclusion
 

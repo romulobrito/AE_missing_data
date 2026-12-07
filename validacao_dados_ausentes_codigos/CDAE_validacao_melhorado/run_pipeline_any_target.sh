@@ -59,9 +59,9 @@ echo "==========================================================================
 echo ""
 
 # Configuracoes
-BASE_DIR="/home/romulo/Documentos/PEQ-POSDOC-UFRJ/abordagem-cs-dados-faltantes/validacao_dados_ausentes_codigos/CDAE_validacao_melhorado"
-DATA_FILE="/home/romulo/Documentos/PEQ-POSDOC-UFRJ/abordagem-cs-dados-faltantes/sulfatos_dados_concatenados_formatados_2021.h5"
-TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DATA_FILE="${DATA_FILE:?Set DATA_FILE to an authorized industrial dataset}"
+TIMESTAMP="$(date +%Y%m%d_%H%M%S)_$$"
 
 # Sanitizar nome do target para usar em pastas (substituir caracteres especiais)
 TARGET_SAFE=$(echo "$TARGET" | tr '/' '_' | tr ' ' '_')
@@ -82,8 +82,10 @@ OUTPUT_CDAE="${COMPLEMENTAR_BASE}/cdae_${TIMESTAMP}"
 TESTES_BASE="${COMPLEMENTAR_BASE}/validacao_metodologica"
 
 export PUBLICATION_STRICT=1
-mkdir -p "$TESTES_BASE"
-python3 -c 'import json, publication_provenance as provenance; json.dump(provenance.environment_record(), open("'"$COMPLEMENTAR_BASE"'/environment.json", "w"), indent=2)'
+mkdir -p "$(dirname "$COMPLEMENTAR_BASE")"
+mkdir "$COMPLEMENTAR_BASE"
+mkdir "$TESTES_BASE"
+python -c 'import json, publication_provenance as provenance; json.dump(provenance.environment_record(), open("'"$COMPLEMENTAR_BASE"'/environment.json", "w"), indent=2)'
 echo "Execucao isolada e nao destrutiva: $COMPLEMENTAR_BASE"
 mkdir -p "$OUTPUT_CDAE"
 

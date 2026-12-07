@@ -11,10 +11,10 @@ echo "==========================================================================
 echo ""
 
 # Configuracoes
-BASE_DIR="/home/romulo/Documentos/PEQ-POSDOC-UFRJ/abordagem-cs-dados-faltantes/validacao_dados_ausentes_codigos/CDAE_validacao_melhorado"
-DATA_FILE="/home/romulo/Documentos/PEQ-POSDOC-UFRJ/abordagem-cs-dados-faltantes/sulfatos_dados_concatenados_formatados_2021.h5"
-TARGET="1251_FIT_801C_2"
-TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+BASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DATA_FILE="${DATA_FILE:?Set DATA_FILE to an authorized industrial dataset}"
+TARGET="${TARGET:?Set TARGET to the target column in your authorized dataset}"
+TIMESTAMP="$(date +%Y%m%d_%H%M%S)_$$"
 
 # Entrar no diretorio de trabalho
 cd "$BASE_DIR"
@@ -23,13 +23,14 @@ cd "$BASE_DIR"
 # PASSO 1: LIMPAR PASTA TESTES
 # ============================================================================
 echo "=============================================="
-echo "  PASSO 1/4: Limpando pasta testes"
+echo "  PASSO 1/4: Criando pasta de resultados"
 echo "=============================================="
 TESTES_BASE="testes/publication_protocol_${TIMESTAMP}"
 export TESTES_BASE
 export PUBLICATION_STRICT=1
-mkdir -p "$TESTES_BASE"
-python3 -c 'import json, publication_provenance as provenance; json.dump(provenance.environment_record(), open("'"$TESTES_BASE"'/environment.json", "w"), indent=2)'
+mkdir -p "$(dirname "$TESTES_BASE")"
+mkdir "$TESTES_BASE"
+python -c 'import json, publication_provenance as provenance; json.dump(provenance.environment_record(), open("'"$TESTES_BASE"'/environment.json", "w"), indent=2)'
 echo "Resultados desta execucao: $TESTES_BASE (historicos preservados)"
 echo ""
 

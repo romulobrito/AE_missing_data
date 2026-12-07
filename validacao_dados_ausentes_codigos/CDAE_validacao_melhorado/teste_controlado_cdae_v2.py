@@ -51,6 +51,9 @@ if str(PARENT_DIR) not in sys.path:
 from publication_provenance import (
     environment_record,
     partition_problems,
+    publication_strict,
+    validate_chronological_frame,
+    validate_chronological_folds,
     require_chronological_entrypoint,
     sha256_file,
     skip_record,
@@ -676,7 +679,9 @@ def main(args):
     print(" CONTROLLED MISSING DATA EXPERIMENT (CDAE V2 - MELHORADO)")
     print("=" * 70)
 
-    require_chronological_entrypoint(bool(args.blocked_by_index), args.time_column)
+    strict = publication_strict(args.strict_temporal)
+    chronological = bool(args.blocked_by_index or args.time_column)
+    require_chronological_entrypoint(bool(args.blocked_by_index), args.time_column, strict)
     set_seed(args.seed)
 
     print(f" Loading data from: {args.data}")
@@ -689,6 +694,11 @@ def main(args):
     else:
         df = pd.read_csv(data_path)
 
+    if chronological:
+        validate_chronological_frame(df, args.time_column)
+        if args.time_column:
+            # Use parsed timestamps rather than lexicographic ordering of strings.
+            df[args.time_column] = pd.to_datetime(df[args.time_column], errors="raise", utc=True)
     print(f" Dataset loaded: {df.shape[0]} samples, {df.shape[1]} variables")
 
     # Load features
@@ -696,11 +706,12 @@ def main(args):
     if target_var not in df.columns:
         raise ValueError(f"Target variable '{target_var}' not found in dataset!")
 
+    if target_var in features or len(set(features)) != len(features):
+        raise ValueError("Auxiliary list must be unique and must exclude the target.")
     vars_needed = [target_var] + features
     missing_vars = [v for v in vars_needed if v not in df.columns]
     if missing_vars:
-        print(f" Missing variables: {missing_vars}")
-        return
+        raise ValueError(f"Missing variables: {missing_vars}")
 
     # EDA info
     eda_info = {
@@ -790,7 +801,7 @@ def main(args):
         coverage_report['data_sha256'] = sha256_file(str(data_path))
 
     # Enforce thresholds if strict
-    if (args.time_column or args.blocked_by_index) and args.strict_temporal:
+    if chronological and strict:
         if (cov_train < float(args.min_target_coverage)) or (cnt_train < int(args.min_target_count)):
             out_dir = Path(args.output)
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -834,12 +845,21 @@ def main(args):
         json.dump(coverage_report, handle, indent=2)
 
     if (len(train_idx_model) == 0) or (len(val_idx_model) == 0) or (len(test_idx_model) == 0):
-        if (args.blocked_by_index or args.time_column) and args.strict_temporal:
-            raise ValueError("Chronological split contains an empty target-observed fold; refusing random resplit under strict_temporal.")
+        if chronological:
+            raise ValueError("Chronological split contains an empty target-observed fold; no random fallback is permitted.")
         print(" WARNING: Empty split after filtering by target. Resplitting within available rows.")
         available_idx = list(df_with_target.index)
         train_idx_model, temp_idx_model = train_test_split(available_idx, test_size=0.3, random_state=args.seed)
         val_idx_model, test_idx_model = train_test_split(temp_idx_model, test_size=0.5, random_state=args.seed)
+
+    if chronological:
+        validate_chronological_folds(df, (train_idx_model, val_idx_model, test_idx_model), args.time_column)
+    else:
+        coverage_report['split_mode'] = 'random'
+        coverage_report['observed_folds'] = dict(train=len(train_idx_model), val=len(val_idx_model), test=len(test_idx_model))
+        coverage_report['partition_problems'] = []
+        with (out_dir / 'coverage_report.json').open('w') as handle:
+            json.dump(coverage_report, handle, indent=2)
 
     # Build matrices with train-only imputation
     X_all = df_with_target[features].apply(pd.to_numeric, errors="coerce")
@@ -949,8 +969,7 @@ def main(args):
 
         miss_mask = df_missing[target_var].isna().values
         if miss_mask.sum() == 0:
-            print(" No missing target values found for evaluation!")
-            continue
+            raise ValueError("No masked target values found for evaluation.")
 
         y_true_missing = df_test[target_var].values[miss_mask]
         y_pred_missing = y_pred[miss_mask]

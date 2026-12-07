@@ -50,6 +50,8 @@ def run_single_baseline(
         artifacts = load_protocol_artifacts(cfg)
     run_dir = cfg.run_dir(cfg.model, cfg.mechanism)
     fig_dir = run_dir / "figures"
+    if run_dir.exists() and any(run_dir.iterdir()):
+        raise FileExistsError(f"Refusing to overwrite existing baseline result: {run_dir}")
     run_dir.mkdir(parents=True, exist_ok=True)
 
     target_var = str(artifacts["target_var"])

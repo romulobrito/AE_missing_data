@@ -111,6 +111,31 @@ class PublicationProtocolTests(unittest.TestCase):
         self.assertTrue(first["target"].isna().equals(second["target"].isna()))
         self.assertFalse(first["target"].isna().equals(other_seed["target"].isna()))
 
+    def test_strict_flag_and_chronological_folds(self) -> None:
+        from publication_provenance import validate_chronological_frame, validate_chronological_folds
+        with self.assertRaises(ValueError):
+            require_chronological_entrypoint(False, None, True)
+        frame = _frame(20, 0)
+        validate_chronological_folds(frame, (frame.index[:10], frame.index[10:15], frame.index[15:]))
+        with self.assertRaises(ValueError):
+            validate_chronological_frame(frame.iloc[::-1])
+        with self.assertRaises(ValueError):
+            validate_chronological_folds(frame, (frame.index[:10], frame.index[9:15], frame.index[15:]))
+        with self.assertRaises(ValueError):
+            validate_chronological_frame(pd.concat([frame, frame.iloc[:1]]))
+
+    def test_reference_identity_is_ordered_and_required(self) -> None:
+        from tempfile import TemporaryDirectory
+        from baselines.protocol import validate_splits_against_reference
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "ref.npz"
+            np.savez(path, train_idx=np.array([1, 2]), val_idx=np.array([3]), test_idx=np.array([4]))
+            self.assertTrue(validate_splits_against_reference([1, 2], [3], [4], path, True))
+            with self.assertRaises(ValueError):
+                validate_splits_against_reference([2, 1], [3], [4], path, True)
+            with self.assertRaises(FileNotFoundError):
+                validate_splits_against_reference([1, 2], [3], [4], path.with_name("missing.npz"), True)
+
     def test_hgb_trace_keeps_constructor_apart_from_template(self) -> None:
         rng = np.random.default_rng(42)
         features = rng.normal(size=(40, 3))

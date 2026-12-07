@@ -28,7 +28,7 @@ def environment_record() -> Dict[str, str]:
         "python": sys.version.split()[0],
         "platform": platform.platform(),
     }
-    for name in ("numpy", "pandas", "sklearn", "torch", "h5py"):
+    for name in ("numpy", "pandas", "sklearn", "torch", "h5py", "scipy", "joblib"):
         try:
             module = __import__(name)
             versions[name] = str(getattr(module, "__version__", "unknown"))
@@ -37,12 +37,62 @@ def environment_record() -> Dict[str, str]:
     return versions
 
 
+def publication_strict(explicit: bool = False) -> bool:
+    """A publication environment flag or explicit strict option activates the same guard."""
+    return bool(explicit) or os.environ.get("PUBLICATION_STRICT") == "1"
+
+
+def validate_chronological_frame(df, time_column=None) -> None:
+    """Validate index identity and chronology when timestamp metadata is available.
+
+    With a positional/non-datetime index and no time column, the caller must
+    supply chronologically ordered rows. Their physical order is not inferable.
+    """
+    import pandas as pd
+
+    if not df.index.is_unique or df.index.hasnans:
+        raise ValueError("Dataset row index must be unique and nonmissing.")
+    if time_column:
+        times = pd.DatetimeIndex(pd.to_datetime(df[time_column], errors="raise", utc=True))
+        if times.hasnans or not times.is_unique:
+            raise ValueError("Time column must contain unique, valid timestamps.")
+    elif isinstance(df.index, pd.DatetimeIndex):
+        if df.index.hasnans or not df.index.is_monotonic_increasing:
+            raise ValueError("Blocked evaluation requires chronological row order.")
+
+
+def validate_chronological_folds(df, folds, time_column=None) -> None:
+    """Check nonempty, disjoint, ordered folds in physical time or declared row order."""
+    import numpy as np
+    import pandas as pd
+
+    validate_chronological_frame(df, time_column)
+    if time_column:
+        times = pd.Series(pd.to_datetime(df[time_column], errors="raise", utc=True).array, index=df.index)
+    elif isinstance(df.index, pd.DatetimeIndex):
+        times = pd.Series(df.index, index=df.index)
+    else:
+        times = pd.Series(np.arange(len(df)), index=df.index)
+    positions = []
+    for fold in folds:
+        idx = pd.Index(fold)
+        if len(idx) == 0 or not idx.is_unique or not idx.isin(df.index).all():
+            raise ValueError("Chronological folds must be nonempty with unique known indices.")
+        t = times.loc[idx]
+        if not t.is_monotonic_increasing:
+            raise ValueError("Fold is not in chronological order.")
+        positions.append((t.iloc[0], t.iloc[-1]))
+    if len(positions) != 3 or not (positions[0][1] < positions[1][0] and positions[1][1] < positions[2][0]):
+        raise ValueError("Training, validation and test must be strictly ordered and disjoint.")
+
+
 def require_chronological_entrypoint(
     blocked_by_index: bool,
     time_column: Optional[str],
+    strict: bool = False,
 ) -> None:
     """Refuse a random split when the publication entrypoint is active."""
-    if os.environ.get("PUBLICATION_STRICT", "") != "1":
+    if not publication_strict(strict):
         return
     if blocked_by_index or time_column:
         return
